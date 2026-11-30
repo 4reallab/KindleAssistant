@@ -205,8 +205,12 @@ public class UploadService extends Service {
                 respond(out, 200, "text/html; charset=utf-8", WebPages.aiGuide(url));
             } else if ("GET".equals(method)
                     && ("/upload.html".equals(path) || "/photos".equals(path))) {
+                String defaultFolder = ImageStore.getDefaultFolder(this);
                 respond(out, 200, "text/html; charset=utf-8",
-                        UPLOAD_PAGE.replace("__FOLDERS__", folderOptions()));
+                        UPLOAD_PAGE.replace("__DEFAULT_FOLDER__", WebPages.escapeHtml(defaultFolder))
+                                .replace("__FOLDER_LABEL__", WebPages.escapeHtml(
+                                        defaultFolder == null || defaultFolder.isEmpty()
+                                                ? "（根目录）" : defaultFolder)));
             } else if ("GET".equals(method)
                     && ("/gallery.html".equals(path) || "/gallery".equals(path))) {
                 respond(out, 200, "text/html; charset=utf-8", WebPages.gallery());
@@ -222,6 +226,8 @@ public class UploadService extends Service {
                 handleFolderCreate(in, out, headers);
             } else if ("POST".equals(method) && "/folder/delete".equals(path)) {
                 handleFolderDelete(in, out, headers);
+            } else if ("POST".equals(method) && "/folder/move".equals(path)) {
+                handleFolderMove(in, out, headers);
             } else if ("POST".equals(method) && "/folder/rename".equals(path)) {
                 handleFolderRename(in, out, headers);
             } else if ("POST".equals(method) && "/image/rename".equals(path)) {
@@ -568,6 +574,40 @@ public class UploadService extends Service {
             json = "{\"ok\":false,\"message\":\"删除文件夹失败\"}";
         }
         respond(out, 200, "application/json; charset=utf-8", json);
+    }
+
+    private void handleFolderMove(InputStream in, OutputStream out, Map<String, String> headers)
+            throws IOException {
+        Map<String, List<String>> form = readForm(in, out, headers);
+        if (form == null) {
+            return;
+        }
+        List<String> folders = form.get("folders");
+        if (folders == null || folders.isEmpty()) {
+            folders = form.get("folder");
+        }
+        String parent = first(form.get("parent"));
+        String newParent = first(form.get("newParent"));
+        if (newParent != null && !newParent.trim().isEmpty()) {
+            ImageStore.createFolder(this, newParent.trim());
+            parent = newParent.trim();
+        }
+        int done = 0;
+        int failed = 0;
+        if (folders != null) {
+            // 深层优先，避免把父目录先移走后子目录路径失效。
+            List<String> sorted = new ArrayList<>(folders);
+            sorted.sort((a, b) -> Integer.compare(b.length(), a.length()));
+            for (String folder : sorted) {
+                String moved = ImageStore.moveFolder(this, folder, parent);
+                if (moved == null) {
+                    failed++;
+                } else {
+                    done++;
+                }
+            }
+        }
+        respondResult(out, done, failed);
     }
 
     private void handleFolderRename(InputStream in, OutputStream out, Map<String, String> headers)
@@ -1073,6 +1113,19 @@ public class UploadService extends Service {
                     + ".folder select,.folder input[type=text]{padding:10px;border:1px solid #b8bec6;"
                     + "border-radius:8px;font-size:15px;min-width:0;background:#fff}"
                     + ".folder select{flex:1}.folder input[type=text]{width:100%}"
+                    + ".picker{width:100%;display:flex;align-items:center;gap:8px;padding:11px 12px;"
+                    + "border:1px solid #b8bec6;border-radius:8px;background:#fff;font-size:15px;"
+                    + "color:#1a1a1a;cursor:pointer;text-align:left}"
+                    + ".picker:hover{border-color:#6366f1;background:#f5f6ff}"
+                    + "#folderTree{width:100%;max-height:46vh;overflow:auto;margin-top:8px;"
+                    + "border:1px solid #e5e7eb;border-radius:10px;background:#fafbfc;display:none;padding:6px}"
+                    + ".treeRow{padding:10px 8px;font-size:14px;border-radius:8px;cursor:pointer;color:#374151}"
+                    + ".treeRow:hover{background:#eef2ff;color:#4f46e5}"
+                    + ".treeRow.cur{background:#4f46e5;color:#fff}"
+                    + ".miniFolder{display:inline-block;width:15px;height:11px;background:#f59e0b;"
+                    + "border-radius:2px 2px 3px 3px;position:relative;margin-right:8px;vertical-align:-1px}"
+                    + ".miniFolder:before{content:'';position:absolute;top:-4px;left:0;width:7px;height:4px;"
+                    + "background:#fbbf24;border-radius:2px 2px 0 0}"
                     + "</style></head><body><div class=\"card\">"
                     + "<h1>上传图片到 Kindle</h1>"
                     + "<p class=\"sub\">选好后点上传，可一次发送多张；可选择或新建文件夹</p>"
@@ -1083,8 +1136,11 @@ public class UploadService extends Service {
                     + "<b>点击选择图片</b><span>或直接把图片拖到这里</span></label>"
                     + "<input id=\"file\" type=\"file\" name=\"files\" accept=\"image/*\" multiple>"
                     + "<div id=\"selected\">尚未选择图片</div>"
-                    + "<div class=\"folder\"><label for=\"folder\">保存位置</label>"
-                    + "<select id=\"folder\" name=\"folder\"><option value=\"\">（根目录）</option>__FOLDERS__</select>"
+                    + "<div class=\"folder\"><label>保存位置</label>"
+                    + "<button type=\"button\" class=\"picker\" id=\"folderBtn\" onclick=\"toggleTree()\">"
+                    + "<span class=\"miniFolder\"></span><span id=\"folderLabel\">__FOLDER_LABEL__</span></button>"
+                    + "<div id=\"folderTree\"></div>"
+                    + "<input id=\"folder\" name=\"folder\" type=\"hidden\" value=\"__DEFAULT_FOLDER__\">"
                     + "<input id=\"newFolder\" name=\"newFolder\" type=\"text\" "
                     + "placeholder=\"或输入新文件夹路径，如 试卷/单元一（优先）\"></div>"
                     + "<div id=\"bar\"><div id=\"fill\"></div></div>"
@@ -1097,6 +1153,28 @@ public class UploadService extends Service {
                     + "function selected(){var n=file.files.length;sel.textContent=n?('已选择 '+n+' 张图片'):'尚未选择图片';"
                     + "btn.disabled=!n;msg.style.display='none';}"
                     + "file.onchange=selected;"
+                    + "var tree=document.getElementById('folderTree'),folderInput=document.getElementById('folder'),"
+                    + "folderLabelEl=document.getElementById('folderLabel');"
+                    + "function setFolder(f){folderInput.value=f;folderLabelEl.textContent=f||'（根目录）';"
+                    + "var rows=tree.querySelectorAll('.treeRow');for(var i=0;i<rows.length;i++){"
+                    + "rows[i].className='treeRow'+(rows[i].getAttribute('data-f')===f?' cur':'')}}"
+                    + "function toggleTree(){if(tree.style.display==='block'){tree.style.display='none';return}"
+                    + "tree.style.display='block';tree.innerHTML='<div class=\"treeRow\" data-f=\"\" onclick=\"setFolder(\\'\\')\">'"
+                    + "+'<span class=\"miniFolder\"></span>全部图片（根目录）</div><div style=\"color:#9ca3af;font-size:12px;padding:8px\">加载中…</div>';"
+                    + "var x=new XMLHttpRequest();x.open('GET','/api/folders');"
+                    + "x.onload=function(){if(x.status!==200){tree.innerHTML='<div class=\"treeRow\">加载失败</div>';return}"
+                    + "var d=JSON.parse(x.responseText),parts=(d.all||[]).map(function(p){return p.split('/')}),roots=[];"
+                    + "parts.forEach(function(a){if(a.length&&a[0]&&roots.indexOf(a[0])<0)roots.push(a[0])});"
+                    + "var html='<div class=\"treeRow\" data-f=\"\" onclick=\"setFolder(\\'\\')\">'"
+                    + "+'<span class=\"miniFolder\"></span>全部图片（根目录）</div>';"
+                    + "roots.sort().forEach(function(r){html+=treeNode(r,1,parts)});"
+                    + "tree.innerHTML=html;setFolder(folderInput.value)};x.send()}"
+                    + "function treeNode(name,depth,parts,prefix){prefix=prefix||name;"
+                    + "var html='<div class=\"treeRow\" data-f=\"'+prefix.replace(/\"/g,'&quot;')+'\" "
+                    + "style=\"padding-left:'+(depth*14+8)+'px\" onclick=\"setFolder(this.getAttribute(\\'data-f\\'))\">'"
+                    + "+'<span class=\"miniFolder\"></span>'+name+'</div>',seen={};"
+                    + "parts.forEach(function(a){if(a.length>depth&&a[depth-1]===name){var c=a[depth];"
+                    + "if(!seen[c]){seen[c]=true;html+=treeNode(c,depth+1,parts,prefix+'/'+c)}}});return html}"
                     + "drop.ondragover=function(e){e.preventDefault();drop.classList.add('over')};"
                     + "drop.ondragleave=function(){drop.classList.remove('over')};"
                     + "drop.ondrop=function(e){e.preventDefault();drop.classList.remove('over');"

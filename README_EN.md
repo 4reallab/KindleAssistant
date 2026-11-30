@@ -15,7 +15,7 @@ From a phone, computer or tablet on the same Wi-Fi, scan the QR code on the home
 - Tap a photo to reveal the action menu: "Rotate 90°", "Photo Tags", "Move to folder" (hides after 10 seconds of inactivity); swipe inward from the screen edge to go back
 - Tag photos (check existing tags or create new ones), then use "Tag search" to find photos by tag name or keyword across all folders; tags follow the file and survive folder moves
 - "Multi-select" mode lets you pick several photos at once and add or remove tags in bulk, with a select-all option
-- On the phone web page, choose or create nested destination folders when uploading; the "Manage Photos" page uses a file-manager style UI with subfolders shown in the grid (tap to enter), a breadcrumb address bar, a folder tree view, and folder deletion; you can view, move and delete photos and set tags on one or many photos, sharing the same data as the Kindle app; viewing loads a screen-sized image first, with "View original" on demand
+- On the phone web page, pick the destination from a folder tree (same as in Manage Photos) or create nested folders when uploading; the "Manage Photos" page uses a file-manager style UI: subfolders in the grid (tap to enter), a breadcrumb address bar, a folder tree, and folder delete/rename. Long-press on phones or use "Multi-select mode" on PCs to mix-select photos and folders for bulk move/delete (tagging is photos-only); photo rename/move/tag/delete live in the full-screen viewer. Viewing loads a screen-sized image first, with "View original" on demand. Data is shared with the Kindle app
 
 ### 2. A to-do list you can edit from anywhere
 Use it on the Kindle, or open the same address in a browser on your phone, computer or tablet — all edits land in one shared list.

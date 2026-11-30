@@ -700,6 +700,79 @@ final class ImageStore {
     }
 
     /**
+     * 把 folder 子文件夹整体移动到 targetParent 下（相对路径，空表示根目录）。
+     * 文件名不变，故标签键无需迁移；但内部图片的绝对路径变化，需要同步 MediaStore 的 DATA。
+     * 拒绝移动到自身或其后代，避免循环嵌套。成功返回新的相对路径，失败返回 null。
+     */
+    static String moveFolder(Context context, String folder, String targetParent) {
+        String safe = safeFolderPath(folder);
+        if (safe.isEmpty()) {
+            return null;
+        }
+        String parent = safeFolderPath(targetParent);
+        String name = safe.substring(safe.lastIndexOf('/') + 1);
+        String newRel = joinFolder(parent, name);
+        if (newRel.equals(safe)) {
+            return safe;
+        }
+        if (newRel.startsWith(safe + "/")) {
+            return null;
+        }
+        File root = getPicturesDir(context);
+        File src = new File(root, safe);
+        if (!src.exists() || !src.isDirectory() || !isManagedPath(context, src.getAbsolutePath())) {
+            return null;
+        }
+        File destDir = ensureSubFolder(context, root, parent);
+        if (destDir == null) {
+            return null;
+        }
+        File dst = new File(destDir, name);
+        if (dst.exists()) {
+            return null;
+        }
+        // 记录内部图片移动前的绝对路径，移动后用于修正 MediaStore.DATA。
+        List<String> before = collectImagesRecursivelyPaths(src);
+        if (!src.renameTo(dst)) {
+            return null;
+        }
+        String oldPrefix = src.getAbsolutePath();
+        String newPrefix = dst.getAbsolutePath();
+        for (String oldPath : before) {
+            String newPath = newPrefix + oldPath.substring(oldPrefix.length());
+            long id = findMediaId(context, oldPath);
+            if (id >= 0) {
+                Uri uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI.buildUpon()
+                        .appendEncodedPath(String.valueOf(id)).build();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DATA, newPath);
+                try {
+                    context.getContentResolver().update(uri, values, null, null);
+                } catch (Exception e) {
+                    Log.w(TAG, "MediaStore folder move update failed: " + e.getMessage());
+                }
+            }
+        }
+        String def = getDefaultFolder(context);
+        if (!def.isEmpty()) {
+            if (def.equals(safe)) {
+                setDefaultFolder(context, newRel);
+            } else if (def.startsWith(safe + "/")) {
+                setDefaultFolder(context, newRel + def.substring(safe.length()));
+            }
+        }
+        Log.i(TAG, "folder moved: " + safe + " -> " + newRel);
+        return newRel;
+    }
+
+    /** 递归收集 dir 下所有图片的绝对路径（与 collectImagesRecursively 相同，返回路径列表）。 */
+    private static List<String> collectImagesRecursivelyPaths(File dir) {
+        List<String> out = new ArrayList<>();
+        collectImagesRecursively(dir, out);
+        return out;
+    }
+
+    /**
      * 重命名本应用管理的图片，保留原扩展名（newName 已带合法扩展名时使用新的）。
      * 成功返回新绝对路径，失败返回 null；标签迁移由调用方用 TagStore.renameKey 完成。
      */
