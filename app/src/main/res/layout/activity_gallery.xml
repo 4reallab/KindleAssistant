@@ -24,6 +24,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@android:color/transparent"
+                android:drawableLeft="@drawable/ic_arrow_back"
+                android:drawablePadding="4dp"
                 android:minHeight="0dp"
                 android:minWidth="0dp"
                 android:padding="6dp"
@@ -91,15 +93,36 @@
                 android:textSize="15sp" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/countText"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:paddingLeft="14dp"
             android:paddingRight="14dp"
-            android:paddingBottom="8dp"
-            android:textColor="#FF444444"
-            android:textSize="14sp" />
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/countText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textColor="#FF444444"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/deleteFolderButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:minHeight="0dp"
+                android:minWidth="0dp"
+                android:padding="6dp"
+                android:text="@string/gallery_delete_folder"
+                android:textColor="#FFB3261E"
+                android:textSize="14sp"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <GridView
             android:id="@+id/gridView"

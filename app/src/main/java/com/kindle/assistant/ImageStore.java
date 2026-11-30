@@ -44,12 +44,12 @@ final class ImageStore {
     /** 默认接收文件夹名（KindlePhotoDrop 下的子目录名），空表示根目录。 */
     static String getDefaultFolder(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
-        return prefs.getString(KEY_DEFAULT_FOLDER, "");
+        return safeFolderPath(prefs.getString(KEY_DEFAULT_FOLDER, ""));
     }
 
     static void setDefaultFolder(Context context, String folder) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-                .putString(KEY_DEFAULT_FOLDER, folder == null ? "" : folder).apply();
+                .putString(KEY_DEFAULT_FOLDER, safeFolderPath(folder)).apply();
     }
 
     static File getPicturesDir(Context context) {
@@ -133,36 +133,89 @@ final class ImageStore {
         return null;
     }
 
-    /** 确保 KindlePhotoDrop 下名为 folder 的子文件夹存在；folder 为空返回根目录。 */
-    private static File ensureSubFolder(Context context, File root, String folder) {
-        if (folder == null || folder.trim().isEmpty()) {
-            return root;
+    /**
+     * 规范化分层文件夹路径：允许 a/b/c，空表示根目录。
+     * 每段单独清洗，斜杠统一为 /，去掉空段和 "."，".." 不会越界。
+     */
+    static String safeFolderPath(String folder) {
+        if (folder == null) {
+            return "";
         }
-        String safe = safeBaseName(folder);
-        File dir = new File(root, safe);
-        if (dir.exists() || dir.mkdirs()) {
-            return dir;
-        }
-        try {
-            Uri parentDoc = DocumentsContract.buildDocumentUri(
-                    "com.android.externalstorage.documents",
-                    "primary:Pictures/" + SUBDIR);
-            Uri created = DocumentsContract.createDocument(context.getContentResolver(), parentDoc,
-                    DocumentsContract.Document.MIME_TYPE_DIR, safe);
-            if (created != null && dir.exists()) {
-                return dir;
+        StringBuilder result = new StringBuilder();
+        for (String raw : folder.replace('\\', '/').split("/")) {
+            String segment = raw.trim();
+            if (segment.isEmpty() || ".".equals(segment)) {
+                continue;
             }
-        } catch (Exception e) {
-            Log.w(TAG, "create sub folder via DocumentsContract failed: " + e.getMessage());
+            segment = segment.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
+            if ("..".equals(segment)) {
+                segment = "_";
+            }
+            if (segment.length() > 60) {
+                segment = segment.substring(segment.length() - 60);
+            }
+            if (result.length() > 0) {
+                result.append('/');
+            }
+            result.append(segment);
         }
-        return null;
+        return result.toString();
     }
 
-    /** 列出 KindlePhotoDrop 下的所有子文件夹名。 */
-    static List<String> listFolders(Context context) {
+    private static String joinFolder(String parent, String child) {
+        String p = safeFolderPath(parent);
+        String c = safeFolderPath(child);
+        if (p.isEmpty()) {
+            return c;
+        }
+        return c.isEmpty() ? p : p + "/" + c;
+    }
+
+    /** 确保 KindlePhotoDrop 下 folder 相对路径的每一级目录都存在；空表示根目录。 */
+    private static File ensureSubFolder(Context context, File root, String folder) {
+        File current = root;
+        String safe = safeFolderPath(folder);
+        if (safe.isEmpty()) {
+            return current;
+        }
+        String parentRel = "";
+        for (String segment : safe.split("/")) {
+            File child = new File(current, segment);
+            if (child.exists() && child.isDirectory()) {
+                current = child;
+                parentRel = joinFolder(parentRel, segment);
+                continue;
+            }
+            if (child.mkdirs()) {
+                current = child;
+                parentRel = joinFolder(parentRel, segment);
+                continue;
+            }
+            try {
+                String documentId = "primary:Pictures/" + SUBDIR
+                        + (parentRel.isEmpty() ? "" : "/" + parentRel);
+                Uri parentDoc = DocumentsContract.buildDocumentUri(
+                        "com.android.externalstorage.documents", documentId);
+                DocumentsContract.createDocument(context.getContentResolver(), parentDoc,
+                        DocumentsContract.Document.MIME_TYPE_DIR, segment);
+                if (child.exists() && child.isDirectory()) {
+                    current = child;
+                    parentRel = joinFolder(parentRel, segment);
+                    continue;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "create sub folder via DocumentsContract failed: " + e.getMessage());
+            }
+            return null;
+        }
+        return current;
+    }
+
+    /** 列出相对路径 parent 下的直接子文件夹名（不含更深层级）。 */
+    static List<String> listFolders(Context context, String parent) {
         List<String> result = new ArrayList<>();
-        File root = getPicturesDir(context);
-        File[] files = root.listFiles();
+        File dir = new File(getPicturesDir(context), safeFolderPath(parent));
+        File[] files = dir.listFiles();
         if (files != null) {
             for (File f : files) {
                 if (f.isDirectory() && !f.getName().startsWith(".")) {
@@ -174,25 +227,56 @@ final class ImageStore {
         return result;
     }
 
-    /** 新建子文件夹，返回是否成功；已存在视为成功。 */
-    static boolean createFolder(Context context, String name) {
-        String safe = name == null ? "" : name.trim();
-        if (safe.isEmpty()) {
+    static List<String> listFolders(Context context) {
+        return listFolders(context, "");
+    }
+
+    /** 递归列出所有子文件夹的相对路径（含斜杠），用于选择/移动目标。 */
+    static List<String> listAllFolders(Context context) {
+        List<String> result = new ArrayList<>();
+        collectFolders(getPicturesDir(context), "", result);
+        result.sort(String.CASE_INSENSITIVE_ORDER);
+        return result;
+    }
+
+    private static void collectFolders(File dir, String prefix, List<String> out) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File f : files) {
+            if (!f.isDirectory() || f.getName().startsWith(".")) {
+                continue;
+            }
+            String relative = prefix.isEmpty() ? f.getName() : prefix + "/" + f.getName();
+            out.add(relative);
+            collectFolders(f, relative, out);
+        }
+    }
+
+    /** 在 parent（相对路径）下新建子文件夹，name 可含斜杠一次创建多层，已存在视为成功。 */
+    static boolean createFolder(Context context, String parent, String name) {
+        String target = joinFolder(parent, name);
+        if (target.isEmpty()) {
             return false;
         }
         File root = getPicturesDir(context);
-        File dir = new File(root, safeBaseName(safe));
+        File dir = new File(root, target);
         if (dir.exists()) {
             return dir.isDirectory();
         }
-        return ensureSubFolder(context, root, safe) != null;
+        return ensureSubFolder(context, root, target) != null;
     }
 
-    /** 列出指定子文件夹内的图片；folder 为空表示根目录（不含子文件夹内的图片）。 */
+    static boolean createFolder(Context context, String name) {
+        return createFolder(context, "", name);
+    }
+
+    /** 列出指定子文件夹内的图片；folder 为空表示根目录（不含子文件夹及更深层的图片）。 */
     static List<String> listImagesInFolder(Context context, String folder) {
         List<String> all = listImages();
         File root = getPicturesDir(context);
-        File targetDir = (folder == null || folder.isEmpty()) ? root : new File(root, folder);
+        File targetDir = new File(root, safeFolderPath(folder));
         String targetPath = targetDir.getAbsolutePath();
         List<String> result = new ArrayList<>();
         for (String path : all) {
@@ -314,7 +398,7 @@ final class ImageStore {
         }
     }
 
-    private static String mimeOf(String name) {
+    static String mimeOf(String name) {
         String lower = name.toLowerCase(Locale.US);
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".gif")) return "image/gif";
@@ -432,8 +516,8 @@ final class ImageStore {
         return result;
     }
 
-    /** MCP 删除图片：只允许删本应用管理的图片目录，优先走 MediaStore。 */
-    static boolean delete(Context context, String path) {
+    /** 判断路径是否位于本应用管理的图片目录内，供 HTTP 看图/删除等接口做安全校验。 */
+    static boolean isManagedPath(Context context, String path) {
         if (path == null || path.isEmpty()) {
             return false;
         }
@@ -443,14 +527,53 @@ final class ImageStore {
         }
         String absolute = file.getAbsolutePath();
         String managedDir = getPicturesDir(context).getAbsolutePath();
-        boolean managed = absolute.startsWith(managedDir + File.separator);
+        if (absolute.startsWith(managedDir + File.separator)) {
+            return true;
+        }
+        File fallback = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        return fallback != null
+                && absolute.startsWith(fallback.getAbsolutePath() + File.separator);
+    }
+
+    /** 根据绝对路径返回相对 KindlePhotoDrop 的分层文件夹路径，根目录返回空字符串。 */
+    static String folderOf(Context context, String path) {
+        File parent = new File(path).getParentFile();
+        if (parent == null) {
+            return "";
+        }
+        String parentPath = parent.getAbsolutePath();
+        File root = getPicturesDir(context);
+        String relative = relativeTo(parentPath, root.getAbsolutePath());
+        if (relative != null) {
+            return relative;
+        }
         File fallback = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
         if (fallback != null) {
-            managed = managed || absolute.startsWith(fallback.getAbsolutePath() + File.separator);
+            relative = relativeTo(parentPath, fallback.getAbsolutePath());
+            if (relative != null) {
+                return relative;
+            }
         }
-        if (!managed) {
+        return parent.getName();
+    }
+
+    private static String relativeTo(String path, String root) {
+        if (root.equals(path)) {
+            return "";
+        }
+        if (path.startsWith(root + File.separator)) {
+            return path.substring(root.length() + 1).replace(File.separatorChar, '/');
+        }
+        return null;
+    }
+
+    /** MCP 与手机网页删除图片：只允许删本应用管理的图片目录，优先走 MediaStore。 */
+    static boolean delete(Context context, String path) {
+        if (path == null || !isManagedPath(context, path)) {
             return false;
         }
+        File file = new File(path);
+        String absolute = file.getAbsolutePath();
         Cursor cursor = null;
         try {
             cursor = context.getContentResolver().query(
@@ -475,6 +598,212 @@ final class ImageStore {
             }
         }
         return file.delete();
+    }
+
+    /**
+     * 删除 KindlePhotoDrop 下相对路径 folder 的文件夹：连同其中的图片、子文件夹、标签一起删除。
+     * 返回删除的图片张数；folder 为空（根目录）、不存在、或不在管理目录内返回 -1。
+     * 若默认接收文件夹指向被删目录或其子目录，会重置为空。
+     */
+    static int deleteFolder(Context context, String folder) {
+        String safe = safeFolderPath(folder);
+        if (safe.isEmpty()) {
+            return -1;
+        }
+        File root = getPicturesDir(context);
+        File dir = new File(root, safe);
+        if (!dir.exists() || !dir.isDirectory() || !isManagedPath(context, dir.getAbsolutePath())) {
+            return -1;
+        }
+
+        // 先删图片（同步清 MediaStore），再自底向上删空目录。
+        List<String> images = new ArrayList<>();
+        collectImagesRecursively(dir, images);
+        int deleted = 0;
+        for (String path : images) {
+            if (delete(context, path)) {
+                TagStore.removeImage(context, path);
+                deleted++;
+            }
+        }
+        if (!deleteDirRecursively(context, dir)) {
+            return -1;
+        }
+
+        String def = getDefaultFolder(context);
+        if (!def.isEmpty() && (def.equals(safe) || def.startsWith(safe + "/"))) {
+            setDefaultFolder(context, "");
+        }
+        return deleted;
+    }
+
+    /**
+     * 重命名 KindlePhotoDrop 下相对路径 folder 的最后一段。
+     * newName 只允许单个名称（斜杠会被替换），不允许把文件夹移到自身内部。
+     * 成功返回新的相对路径，失败返回 null；默认接收文件夹会同步更新。
+     */
+    static String renameFolder(Context context, String folder, String newName) {
+        String safe = safeFolderPath(folder);
+        if (safe.isEmpty()) {
+            return null;
+        }
+        String clean = newName == null ? "" : newName.replace('\\', '/').replace('/', '_').trim();
+        clean = clean.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_").trim();
+        if (clean.isEmpty() || ".".equals(clean) || "..".equals(clean)) {
+            return null;
+        }
+        if (clean.length() > 60) {
+            clean = clean.substring(clean.length() - 60);
+        }
+        int slash = safe.lastIndexOf('/');
+        String parent = slash < 0 ? "" : safe.substring(0, slash);
+        String newRel = parent.isEmpty() ? clean : parent + "/" + clean;
+        if (newRel.equals(safe)) {
+            return safe;
+        }
+        if (newRel.startsWith(safe + "/")) {
+            return null;
+        }
+        File root = getPicturesDir(context);
+        File src = new File(root, safe);
+        File dst = new File(root, newRel);
+        if (!src.exists() || !src.isDirectory() || dst.exists()) {
+            return null;
+        }
+        if (!src.renameTo(dst)) {
+            try {
+                String relative = relativeTo(src.getAbsolutePath(), root.getAbsolutePath());
+                if (relative == null || relative.isEmpty()) {
+                    return null;
+                }
+                String docId = "primary:Pictures/" + SUBDIR + "/" + relative;
+                Uri docUri = DocumentsContract.buildDocumentUri(
+                        "com.android.externalstorage.documents", docId);
+                if (DocumentsContract.renameDocument(context.getContentResolver(), docUri, clean) == null) {
+                    return null;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "rename folder via DocumentsContract failed: " + e.getMessage());
+                return null;
+            }
+        }
+        String def = getDefaultFolder(context);
+        if (!def.isEmpty()) {
+            if (def.equals(safe)) {
+                setDefaultFolder(context, newRel);
+            } else if (def.startsWith(safe + "/")) {
+                setDefaultFolder(context, newRel + def.substring(safe.length()));
+            }
+        }
+        Log.i(TAG, "folder renamed: " + safe + " -> " + newRel);
+        return newRel;
+    }
+
+    /**
+     * 重命名本应用管理的图片，保留原扩展名（newName 已带合法扩展名时使用新的）。
+     * 成功返回新绝对路径，失败返回 null；标签迁移由调用方用 TagStore.renameKey 完成。
+     */
+    static String renameImage(Context context, String path, String newName) {
+        if (path == null || !isManagedPath(context, path)) {
+            return null;
+        }
+        File source = new File(path);
+        if (!source.exists() || !source.isFile()) {
+            return null;
+        }
+        String requested = newName == null ? "" : newName.trim();
+        // 新名字带合法扩展名时使用它，否则保留原文件扩展名。
+        String ext = "";
+        int dot = requested.lastIndexOf('.');
+        if (dot > 0 && dot < requested.length() - 1) {
+            String candidate = requested.substring(dot).toLowerCase(Locale.US);
+            if (candidate.length() <= 8 && candidate.matches("\\.[a-z0-9]+")) {
+                ext = candidate;
+            }
+        }
+        if (ext.isEmpty()) {
+            ext = extensionOf(source.getName(), null);
+        }
+        String base = safeBaseName(requested.isEmpty() ? source.getName() : requested);
+        String targetName = base + ext;
+        File dest = new File(source.getParentFile(), targetName);
+        if (dest.getAbsolutePath().equals(source.getAbsolutePath())) {
+            return source.getAbsolutePath();
+        }
+        if (dest.exists()) {
+            return null;
+        }
+        String mime = mimeOf(targetName);
+        if (!source.renameTo(dest)) {
+            try {
+                writeDirect(dest, readFile(source));
+                if (!dest.exists() || dest.length() == 0 || !source.delete()) {
+                    dest.delete();
+                    return null;
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "rename image failed: " + e.getMessage());
+                return null;
+            }
+        }
+        long id = findMediaId(context, path);
+        if (id >= 0) {
+            Uri uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI.buildUpon()
+                    .appendEncodedPath(String.valueOf(id)).build();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DATA, dest.getAbsolutePath());
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, targetName);
+            try {
+                context.getContentResolver().update(uri, values, null, null);
+            } catch (Exception e) {
+                Log.w(TAG, "MediaStore rename update failed: " + e.getMessage());
+            }
+        }
+        scan(context, dest, mime);
+        Log.i(TAG, "image renamed: " + path + " -> " + dest.getAbsolutePath());
+        return dest.getAbsolutePath();
+    }
+
+    private static void collectImagesRecursively(File dir, List<String> out) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File f : files) {
+            if (f.isDirectory()) {
+                collectImagesRecursively(f, out);
+            } else if (isImageName(f.getName()) && !out.contains(f.getAbsolutePath())) {
+                out.add(f.getAbsolutePath());
+            }
+        }
+    }
+
+    private static boolean deleteDirRecursively(Context context, File dir) {
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isDirectory()) {
+                    deleteDirRecursively(context, f);
+                } else {
+                    f.delete();
+                }
+            }
+        }
+        if (dir.delete()) {
+            return true;
+        }
+        // 公共目录无直接删除权限时，用 DocumentsContract 兜底。
+        try {
+            String relative = relativeTo(dir.getAbsolutePath(), getPicturesDir(context).getAbsolutePath());
+            if (relative != null && !relative.isEmpty()) {
+                String docId = "primary:Pictures/" + SUBDIR + "/" + relative;
+                Uri docUri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId);
+                return DocumentsContract.deleteDocument(context.getContentResolver(), docUri);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "delete folder via DocumentsContract failed: " + e.getMessage());
+        }
+        return false;
     }
 
     private static void addImages(List<String> out, File dir, boolean requirePrefix) {

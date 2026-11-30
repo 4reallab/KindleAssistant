@@ -22,6 +22,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -91,11 +92,13 @@ public class GalleryActivity extends Activity {
             } else if (currentFolder.isEmpty()) {
                 finish();
             } else {
-                currentFolder = "";
+                int slash = currentFolder.lastIndexOf('/');
+                currentFolder = slash < 0 ? "" : currentFolder.substring(0, slash);
                 reload();
             }
         });
         findViewById(R.id.newFolderButton).setOnClickListener(v -> showCreateFolderDialog());
+        findViewById(R.id.deleteFolderButton).setOnClickListener(v -> showDeleteFolderDialog());
         findViewById(R.id.defaultFolderButton).setOnClickListener(v -> showDefaultFolderDialog());
         findViewById(R.id.tagSearchButton).setOnClickListener(v -> showTagSearchDialog());
         findViewById(R.id.multiSelectButton).setOnClickListener(v -> {
@@ -208,6 +211,47 @@ public class GalleryActivity extends Activity {
                 .show();
     }
 
+    /** 删除当前文件夹：先统计图片张数，二次确认后连同图片、标签、子文件夹一起删除。 */
+    private void showDeleteFolderDialog() {
+        if (currentFolder.isEmpty() || searchTag != null) {
+            return;
+        }
+        String folder = currentFolder;
+        int imageCount = countImagesRecursively(folder);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.gallery_delete_folder)
+                .setMessage(getString(R.string.gallery_delete_folder_confirm, folder, imageCount))
+                .setPositiveButton(R.string.gallery_delete_folder, (dialog, which) -> {
+                    int deleted = ImageStore.deleteFolder(this, folder);
+                    if (deleted >= 0) {
+                        currentFolder = "";
+                        reload();
+                        Toast.makeText(this, getString(R.string.gallery_folder_deleted, deleted),
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, R.string.gallery_delete_folder_failed, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private int countImagesRecursively(String folder) {
+        int count = 0;
+        File dir = new File(ImageStore.getPicturesDir(this), folder);
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isDirectory()) {
+                    count += countImagesRecursively(folder + "/" + f.getName());
+                } else if (ImageStore.isImageName(f.getName())) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
     private void reload() {
         items.clear();
         TextView title = findViewById(R.id.folderTitle);
@@ -222,20 +266,22 @@ public class GalleryActivity extends Activity {
             count.setText(getString(R.string.tag_search_count, currentImages.size()));
             back.setText(R.string.tag_search_exit);
         } else {
-            List<String> folders = ImageStore.listFolders(this);
-            if (currentFolder.isEmpty()) {
-                for (String folder : folders) {
-                    items.add(TAG_FOLDER + folder);
-                }
+            List<String> folders = ImageStore.listFolders(this, currentFolder);
+            for (String folder : folders) {
+                String path = currentFolder.isEmpty() ? folder : currentFolder + "/" + folder;
+                items.add(TAG_FOLDER + path);
             }
             currentImages = ImageStore.listImagesInFolder(this, currentFolder);
             items.addAll(currentImages);
 
             title.setText(currentFolder.isEmpty() ? getString(R.string.gallery_title) : currentFolder);
-            int folderCount = currentFolder.isEmpty() ? folders.size() : 0;
-            count.setText("文件夹 " + folderCount + " 个 · 图片 " + currentImages.size() + " 张");
+            count.setText("文件夹 " + folders.size() + " 个 · 图片 " + currentImages.size() + " 张");
             back.setText(currentFolder.isEmpty() ? R.string.back : R.string.gallery_parent);
         }
+
+        // 根目录和搜索结果下不提供删除文件夹入口。
+        Button deleteFolder = findViewById(R.id.deleteFolderButton);
+        deleteFolder.setVisibility(searchTag == null && !currentFolder.isEmpty() ? View.VISIBLE : View.GONE);
 
         TextView empty = findViewById(R.id.emptyText);
         empty.setText(searchTag != null ? R.string.tag_search_empty : R.string.empty_gallery);
@@ -303,9 +349,14 @@ public class GalleryActivity extends Activity {
                         Toast.makeText(this, R.string.gallery_folder_name_hint, Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    boolean ok = ImageStore.createFolder(this, name);
+                    boolean ok = ImageStore.createFolder(this, currentFolder, name);
                     Toast.makeText(this, ok ? R.string.gallery_folder_created : R.string.gallery_folder_failed,
                             Toast.LENGTH_SHORT).show();
+                    if (ok) {
+                        String created = ImageStore.safeFolderPath(name);
+                        currentFolder = currentFolder.isEmpty()
+                                ? created : currentFolder + "/" + created;
+                    }
                     reload();
                 })
                 .setNegativeButton(android.R.string.cancel, null)
@@ -313,7 +364,7 @@ public class GalleryActivity extends Activity {
     }
 
     private void showDefaultFolderDialog() {
-        List<String> folders = ImageStore.listFolders(this);
+        List<String> folders = ImageStore.listAllFolders(this);
         String current = ImageStore.getDefaultFolder(this);
         final String[] options = new String[folders.size() + 1];
         options[0] = getString(R.string.gallery_folder_root);

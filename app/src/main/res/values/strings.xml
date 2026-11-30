@@ -13,9 +13,13 @@
     <string name="empty_gallery">这个文件夹还没有图片</string>
     <string name="gallery_parent">返回上级</string>
     <string name="gallery_new_folder">新建文件夹</string>
+    <string name="gallery_delete_folder">删除文件夹</string>
+    <string name="gallery_delete_folder_confirm">确定删除文件夹「%1$s」吗？其中的 %2$d 张图片和子文件夹都会被删除，此操作不可恢复。</string>
+    <string name="gallery_folder_deleted">已删除文件夹，共 %1$d 张图片</string>
+    <string name="gallery_delete_folder_failed">删除文件夹失败</string>
     <string name="gallery_default_folder">默认文件夹</string>
     <string name="gallery_folder_root">（根目录）</string>
-    <string name="gallery_folder_name_hint">输入文件夹名称</string>
+    <string name="gallery_folder_name_hint">输入文件夹名称，可含 / 建多层</string>
     <string name="gallery_folder_created">文件夹已创建</string>
     <string name="gallery_folder_failed">文件夹创建失败</string>
     <string name="gallery_default_set">默认接收文件夹：%1$s</string>

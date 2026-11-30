@@ -185,6 +185,19 @@ final class TagStore {
         return result;
     }
 
+    /** 删除图片时同步清除标签记录，避免搜索候选中残留已删除图片。 */
+    static void removeImage(Context context, String path) {
+        String key = keyOf(path);
+        if (key.isEmpty()) {
+            return;
+        }
+        JSONObject map = load(context);
+        if (map.has(key)) {
+            map.remove(key);
+            save(context, map);
+        }
+    }
+
     /** 图片移动/改名后迁移标签键；文件名未变时无需处理。 */
     static void renameKey(Context context, String oldPath, String newPath) {
         String oldKey = keyOf(oldPath);

@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -16,6 +17,8 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -34,6 +37,9 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 /** 前台服务：在局域网内提供 HTTP 上传页面，收到文件后写入图片目录并自动打开。 */
 public class UploadService extends Service {
 
@@ -50,6 +56,7 @@ public class UploadService extends Service {
     private static final Charset ASCII = Charset.forName("US-ASCII");
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final Pattern FILENAME_PATTERN = Pattern.compile("filename\\s*=\\s*\"([^\"]*)\"");
+    private static final Pattern NAME_PATTERN = Pattern.compile("(?:^|[;\\s])name\\s*=\\s*\"([^\"]*)\"");
 
     private final Object lock = new Object();
     private ServerSocket server;
@@ -198,7 +205,33 @@ public class UploadService extends Service {
                 respond(out, 200, "text/html; charset=utf-8", WebPages.aiGuide(url));
             } else if ("GET".equals(method)
                     && ("/upload.html".equals(path) || "/photos".equals(path))) {
-                respond(out, 200, "text/html; charset=utf-8", UPLOAD_PAGE);
+                respond(out, 200, "text/html; charset=utf-8",
+                        UPLOAD_PAGE.replace("__FOLDERS__", folderOptions()));
+            } else if ("GET".equals(method)
+                    && ("/gallery.html".equals(path) || "/gallery".equals(path))) {
+                respond(out, 200, "text/html; charset=utf-8", WebPages.gallery());
+            } else if ("GET".equals(method) && "/api/folders".equals(path)) {
+                respond(out, 200, "application/json; charset=utf-8", foldersJson(query));
+            } else if ("GET".equals(method) && "/api/tags".equals(path)) {
+                respond(out, 200, "application/json; charset=utf-8", tagsJson());
+            } else if ("GET".equals(method) && "/api/images".equals(path)) {
+                respond(out, 200, "application/json; charset=utf-8", imagesJson(query));
+            } else if ("GET".equals(method) && "/image".equals(path)) {
+                serveImage(out, query);
+            } else if ("POST".equals(method) && "/folder/create".equals(path)) {
+                handleFolderCreate(in, out, headers);
+            } else if ("POST".equals(method) && "/folder/delete".equals(path)) {
+                handleFolderDelete(in, out, headers);
+            } else if ("POST".equals(method) && "/folder/rename".equals(path)) {
+                handleFolderRename(in, out, headers);
+            } else if ("POST".equals(method) && "/image/rename".equals(path)) {
+                handleImageRename(in, out, headers);
+            } else if ("POST".equals(method) && "/image/move".equals(path)) {
+                handleImageMove(in, out, headers);
+            } else if ("POST".equals(method) && "/image/delete".equals(path)) {
+                handleImageDelete(in, out, headers);
+            } else if ("POST".equals(method) && ("/tag/add".equals(path) || "/tag/remove".equals(path))) {
+                handleTag(in, out, headers, "/tag/add".equals(path));
             } else if ("GET".equals(method)
                     && ("/todo".equals(path) || "/todo.html".equals(path))) {
                 respond(out, 200, "text/html; charset=utf-8", WebPages.todo(query));
@@ -287,13 +320,31 @@ public class UploadService extends Service {
         }
 
         List<Part> parts = parseMultipart(body, boundary);
+        String folder = null;
+        String newFolder = null;
+        for (Part part : parts) {
+            if ("folder".equals(part.name)) {
+                folder = part.text();
+            } else if ("newFolder".equals(part.name)) {
+                newFolder = part.text();
+            }
+        }
+        if (newFolder != null && !newFolder.trim().isEmpty()) {
+            ImageStore.createFolder(this, newFolder);
+            folder = newFolder.trim();
+        }
+        if (folder == null || folder.trim().isEmpty()) {
+            folder = ImageStore.getDefaultFolder(this);
+        }
+
         List<String> saved = new ArrayList<>();
         for (Part part : parts) {
             if (part.filename == null || part.filename.isEmpty() || part.data.length == 0) {
                 continue;
             }
             try {
-                saved.add(ImageStore.save(this, part.data, part.filename, part.contentType).getAbsolutePath());
+                saved.add(ImageStore.save(this, part.data, part.filename, part.contentType, folder)
+                        .getAbsolutePath());
             } catch (IOException e) {
                 Log.e(TAG, "save failed: " + e.getMessage());
             }
@@ -304,9 +355,8 @@ public class UploadService extends Service {
             return;
         }
 
-        String defaultFolder = ImageStore.getDefaultFolder(this);
         String dest = "Pictures/KindlePhotoDrop"
-                + (defaultFolder == null || defaultFolder.isEmpty() ? "" : "/" + defaultFolder);
+                + (folder == null || folder.isEmpty() ? "" : "/" + ImageStore.folderOf(this, saved.get(0)));
         respond(out, 200, "text/plain; charset=utf-8",
                 "已接收 " + saved.size() + " 个文件，已保存到 " + dest);
 
@@ -315,6 +365,389 @@ public class UploadService extends Service {
         sendBroadcast(broadcast);
 
         openViewer(saved);
+    }
+
+    /** 上传页的文件夹下拉项；默认接收文件夹自动选中。 */
+    private String folderOptions() {
+        StringBuilder options = new StringBuilder();
+        String current = ImageStore.getDefaultFolder(this);
+        for (String folder : ImageStore.listAllFolders(this)) {
+            options.append("<option value=\"").append(WebPages.escapeHtml(folder)).append("\"")
+                    .append(folder.equals(current) ? " selected" : "").append(">")
+                    .append(WebPages.escapeHtml(folder)).append("</option>");
+        }
+        return options.toString();
+    }
+
+    /** folders 为当前层的直接子目录，all 为所有层级的相对路径。 */
+    private String foldersJson(String query) {
+        String parent = parseForm(query).get("parent");
+        try {
+            JSONArray children = new JSONArray();
+            for (String folder : ImageStore.listFolders(this, parent)) {
+                children.put(folder);
+            }
+            JSONArray all = new JSONArray();
+            for (String folder : ImageStore.listAllFolders(this)) {
+                all.put(folder);
+            }
+            return new JSONObject()
+                    .put("folders", children)
+                    .put("children", children)
+                    .put("all", all)
+                    .put("path", ImageStore.safeFolderPath(parent))
+                    .put("defaultFolder", ImageStore.getDefaultFolder(this))
+                    .toString();
+        } catch (Exception e) {
+            return "{\"folders\":[],\"children\":[],\"all\":[],\"path\":\"\",\"defaultFolder\":\"\"}";
+        }
+    }
+
+    private String tagsJson() {
+        try {
+            JSONArray tags = new JSONArray();
+            for (String tag : TagStore.allTags(this)) {
+                tags.put(tag);
+            }
+            return new JSONObject().put("tags", tags).toString();
+        } catch (Exception e) {
+            return "{\"tags\":[]}";
+        }
+    }
+
+    private String imagesJson(String query) {
+        Map<String, String> params = parseForm(query);
+        String folder = params.get("folder");
+        String tag = params.get("tag");
+        List<String> paths = tag != null && !tag.trim().isEmpty()
+                ? TagStore.findByTag(this, tag)
+                : ImageStore.listImagesInFolder(this, folder);
+        try {
+            JSONArray images = new JSONArray();
+            for (String path : paths) {
+                File file = new File(path);
+                JSONObject item = new JSONObject();
+                item.put("path", path);
+                item.put("name", file.getName());
+                item.put("folder", ImageStore.folderOf(this, path));
+                item.put("size", file.length());
+                item.put("modified", file.lastModified());
+                JSONArray tags = new JSONArray();
+                for (String value : TagStore.getTags(this, path)) {
+                    tags.put(value);
+                }
+                item.put("tags", tags);
+                images.put(item);
+            }
+            return new JSONObject().put("images", images).toString();
+        } catch (Exception e) {
+            return "{\"images\":[]}";
+        }
+    }
+
+    /** 按路径提供缩略图（size 参数）或原图，只允许读取本应用管理的图片。 */
+    private void serveImage(OutputStream out, String query) throws IOException {
+        Map<String, String> params = parseForm(query);
+        String path = params.get("path");
+        if (!ImageStore.isManagedPath(this, path) || !new File(path).isFile()) {
+            respond(out, 404, "text/plain; charset=utf-8", "图片不存在");
+            return;
+        }
+        int size = -1;
+        try {
+            size = Integer.parseInt(params.get("size"));
+        } catch (Exception ignored) {
+        }
+        byte[] bytes;
+        String mime;
+        if (size > 0) {
+            Bitmap bitmap = BitmapLoader.decode(path, size, size);
+            if (bitmap == null) {
+                respond(out, 404, "text/plain; charset=utf-8", "图片无法读取");
+                return;
+            }
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 82, buffer);
+            bytes = buffer.toByteArray();
+            mime = "image/jpeg";
+            bitmap.recycle();
+        } else {
+            bytes = readFileBytes(new File(path));
+            mime = ImageStore.mimeOf(path);
+        }
+        if (bytes == null || bytes.length == 0) {
+            respond(out, 404, "text/plain; charset=utf-8", "图片无法读取");
+            return;
+        }
+        String header = "HTTP/1.1 200 OK\r\n"
+                + "Content-Type: " + mime + "\r\n"
+                + "Content-Length: " + bytes.length + "\r\n"
+                + "Cache-Control: public, max-age=86400\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(header.getBytes(ASCII));
+        out.write(bytes);
+        out.flush();
+    }
+
+    private static byte[] readFileBytes(File file) throws IOException {
+        if (file.length() > MAX_BODY) {
+            return null;
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream((int) file.length());
+        FileInputStream in = new FileInputStream(file);
+        try {
+            byte[] chunk = new byte[16 * 1024];
+            int n;
+            while ((n = in.read(chunk)) > 0) {
+                buffer.write(chunk, 0, n);
+            }
+        } finally {
+            in.close();
+        }
+        return buffer.toByteArray();
+    }
+
+    private void handleFolderCreate(InputStream in, OutputStream out, Map<String, String> headers)
+            throws IOException {
+        Map<String, List<String>> form = readForm(in, out, headers);
+        if (form == null) {
+            return;
+        }
+        String name = first(form.get("name"));
+        String parent = first(form.get("parent"));
+        boolean ok = ImageStore.createFolder(this, parent, name);
+        String parentSafe = ImageStore.safeFolderPath(parent);
+        String created = ImageStore.safeFolderPath(name);
+        String full = parentSafe.isEmpty() ? created : parentSafe + "/" + created;
+        String json;
+        try {
+            JSONObject result = new JSONObject().put("ok", ok);
+            if (ok) {
+                result.put("path", full);
+            } else {
+                result.put("message", "文件夹创建失败");
+            }
+            json = result.toString();
+        } catch (Exception e) {
+            json = "{\"ok\":false,\"message\":\"文件夹创建失败\"}";
+        }
+        respond(out, 200, "application/json; charset=utf-8", json);
+    }
+
+    private void handleFolderDelete(InputStream in, OutputStream out, Map<String, String> headers)
+            throws IOException {
+        Map<String, List<String>> form = readForm(in, out, headers);
+        if (form == null) {
+            return;
+        }
+        List<String> folders = form.get("folder");
+        if (folders == null || folders.isEmpty()) {
+            folders = form.get("folders");
+        }
+        int deleted = 0;
+        int failed = 0;
+        if (folders != null) {
+            // 子目录先删，避免父目录删除后子路径失效（重复计数不影响最终结果）。
+            List<String> sorted = new ArrayList<>(folders);
+            sorted.sort((a, b) -> Integer.compare(b.length(), a.length()));
+            for (String folder : sorted) {
+                int n = ImageStore.deleteFolder(this, folder);
+                if (n < 0) {
+                    failed++;
+                } else {
+                    deleted += n;
+                }
+            }
+        }
+        String json;
+        try {
+            JSONObject result = new JSONObject().put("ok", true)
+                    .put("deleted", deleted).put("failed", failed);
+            json = result.toString();
+        } catch (Exception e) {
+            json = "{\"ok\":false,\"message\":\"删除文件夹失败\"}";
+        }
+        respond(out, 200, "application/json; charset=utf-8", json);
+    }
+
+    private void handleFolderRename(InputStream in, OutputStream out, Map<String, String> headers)
+            throws IOException {
+        Map<String, List<String>> form = readForm(in, out, headers);
+        if (form == null) {
+            return;
+        }
+        String folder = first(form.get("folder"));
+        String name = first(form.get("name"));
+        String renamed = ImageStore.renameFolder(this, folder, name);
+        String json;
+        try {
+            JSONObject result = new JSONObject();
+            if (renamed == null) {
+                result.put("ok", false).put("message", "重命名失败：名称无效或已存在");
+            } else {
+                result.put("ok", true).put("path", renamed);
+            }
+            json = result.toString();
+        } catch (Exception e) {
+            json = "{\"ok\":false,\"message\":\"重命名失败\"}";
+        }
+        respond(out, 200, "application/json; charset=utf-8", json);
+    }
+
+    private void handleImageRename(InputStream in, OutputStream out, Map<String, String> headers)
+            throws IOException {
+        Map<String, List<String>> form = readForm(in, out, headers);
+        if (form == null) {
+            return;
+        }
+        String path = first(form.get("path"));
+        String name = first(form.get("name"));
+        String renamed = ImageStore.renameImage(this, path, name);
+        if (renamed != null) {
+            TagStore.renameKey(this, path, renamed);
+        }
+        String json;
+        try {
+            JSONObject result = new JSONObject();
+            if (renamed == null) {
+                result.put("ok", false).put("message", "重命名失败：名称无效或已存在");
+            } else {
+                result.put("ok", true).put("path", renamed);
+            }
+            json = result.toString();
+        } catch (Exception e) {
+            json = "{\"ok\":false,\"message\":\"重命名失败\"}";
+        }
+        respond(out, 200, "application/json; charset=utf-8", json);
+    }
+
+    private void handleImageMove(InputStream in, OutputStream out, Map<String, String> headers)
+            throws IOException {
+        Map<String, List<String>> form = readForm(in, out, headers);
+        if (form == null) {
+            return;
+        }
+        List<String> paths = form.get("paths");
+        String folder = first(form.get("folder"));
+        String newFolder = first(form.get("newFolder"));
+        if (newFolder != null && !newFolder.trim().isEmpty()) {
+            ImageStore.createFolder(this, newFolder);
+            folder = newFolder.trim();
+        }
+        int done = 0;
+        int failed = 0;
+        if (paths != null) {
+            for (String path : paths) {
+                if (!ImageStore.isManagedPath(this, path)) {
+                    failed++;
+                    continue;
+                }
+                String moved = ImageStore.moveImage(this, path, folder);
+                if (moved == null) {
+                    failed++;
+                } else {
+                    TagStore.renameKey(this, path, moved);
+                    done++;
+                }
+            }
+        }
+        respondResult(out, done, failed);
+    }
+
+    private void handleImageDelete(InputStream in, OutputStream out, Map<String, String> headers)
+            throws IOException {
+        Map<String, List<String>> form = readForm(in, out, headers);
+        if (form == null) {
+            return;
+        }
+        List<String> paths = form.get("paths");
+        int done = 0;
+        int failed = 0;
+        if (paths != null) {
+            for (String path : paths) {
+                if (ImageStore.delete(this, path)) {
+                    TagStore.removeImage(this, path);
+                    done++;
+                } else {
+                    failed++;
+                }
+            }
+        }
+        respondResult(out, done, failed);
+    }
+
+    /** 单张与批量共用的标签增删接口：paths 与 tag 都支持重复字段。 */
+    private void handleTag(InputStream in, OutputStream out, Map<String, String> headers,
+                           boolean add) throws IOException {
+        Map<String, List<String>> form = readForm(in, out, headers);
+        if (form == null) {
+            return;
+        }
+        List<String> paths = form.get("paths");
+        List<String> tags = form.get("tag");
+        int done = 0;
+        if (paths != null && tags != null) {
+            for (String path : paths) {
+                if (!ImageStore.isManagedPath(this, path)) {
+                    continue;
+                }
+                for (String tag : tags) {
+                    if (tag == null || tag.trim().isEmpty()) {
+                        continue;
+                    }
+                    if (add) {
+                        TagStore.addTag(this, path, tag);
+                    } else {
+                        TagStore.removeTag(this, path, tag);
+                    }
+                    done++;
+                }
+            }
+        }
+        respondResult(out, done, 0);
+    }
+
+    private static void respondResult(OutputStream out, int done, int failed) throws IOException {
+        respond(out, 200, "application/json; charset=utf-8",
+                "{\"ok\":true,\"done\":" + done + ",\"failed\":" + failed + "}");
+    }
+
+    /** 读取小体积表单，保留重复字段（多张图片、多个标签）。失败时已写出错误响应，返回 null。 */
+    private Map<String, List<String>> readForm(InputStream in, OutputStream out,
+                                               Map<String, String> headers) throws IOException {
+        int length;
+        try {
+            length = Integer.parseInt(headers.get("content-length"));
+        } catch (Exception e) {
+            respond(out, 411, "application/json; charset=utf-8", "{\"ok\":false}");
+            return null;
+        }
+        if (length <= 0 || length > 65536) {
+            respond(out, 413, "application/json; charset=utf-8", "{\"ok\":false}");
+            return null;
+        }
+        return parseFormAll(new String(readFully(in, length), UTF8));
+    }
+
+    private static Map<String, List<String>> parseFormAll(String body) {
+        Map<String, List<String>> form = new HashMap<>();
+        for (String pair : body.split("&")) {
+            int equal = pair.indexOf('=');
+            if (equal <= 0) {
+                continue;
+            }
+            try {
+                String key = URLDecoder.decode(pair.substring(0, equal), "UTF-8");
+                String value = URLDecoder.decode(pair.substring(equal + 1), "UTF-8");
+                form.computeIfAbsent(key, k -> new ArrayList<>()).add(value);
+            } catch (Exception ignored) {
+            }
+        }
+        return form;
+    }
+
+    private static String first(List<String> values) {
+        return values == null || values.isEmpty() ? null : values.get(0);
     }
 
     private void handleTodoApi(InputStream in, OutputStream out, Map<String, String> headers,
@@ -539,17 +972,22 @@ public class UploadService extends Service {
                 continue;
             }
             String headers = new String(body, start, separator - start, UTF8);
-            String name = headerValue(headers, "Content-Disposition");
+            String disposition = headerValue(headers, "Content-Disposition");
+            String fieldName = null;
             String filename = null;
-            if (name != null) {
-                Matcher matcher = FILENAME_PATTERN.matcher(name);
-                if (matcher.find()) {
-                    filename = matcher.group(1);
+            if (disposition != null) {
+                Matcher nameMatcher = NAME_PATTERN.matcher(disposition);
+                if (nameMatcher.find()) {
+                    fieldName = nameMatcher.group(1);
+                }
+                Matcher fileMatcher = FILENAME_PATTERN.matcher(disposition);
+                if (fileMatcher.find()) {
+                    filename = fileMatcher.group(1);
                 }
             }
             String partType = headerValue(headers, "Content-Type");
             byte[] data = Arrays.copyOfRange(body, separator + 4, end);
-            parts.add(new Part(filename, partType, data));
+            parts.add(new Part(fieldName, filename, partType, data));
         }
         return parts;
     }
@@ -583,14 +1021,20 @@ public class UploadService extends Service {
     }
 
     private static final class Part {
+        final String name;
         final String filename;
         final String contentType;
         final byte[] data;
 
-        Part(String filename, String contentType, byte[] data) {
+        Part(String name, String filename, String contentType, byte[] data) {
+            this.name = name;
             this.filename = filename;
             this.contentType = contentType;
             this.data = data;
+        }
+
+        String text() {
+            return new String(data, UTF8).trim();
         }
     }
 
@@ -624,9 +1068,14 @@ public class UploadService extends Service {
                     + "background:#f3f4f6;color:#374151;display:none;line-height:1.5}"
                     + "#msg.ok{background:#e8f5e9;color:#1b5e20}"
                     + "#msg.err{background:#fdecea;color:#b3261e}"
+                    + ".folder{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:16px}"
+                    + ".folder label{width:100%;font-size:13px;color:#6b7280}"
+                    + ".folder select,.folder input[type=text]{padding:10px;border:1px solid #b8bec6;"
+                    + "border-radius:8px;font-size:15px;min-width:0;background:#fff}"
+                    + ".folder select{flex:1}.folder input[type=text]{width:100%}"
                     + "</style></head><body><div class=\"card\">"
                     + "<h1>上传图片到 Kindle</h1>"
-                    + "<p class=\"sub\">选好后点上传，可一次发送多张</p>"
+                    + "<p class=\"sub\">选好后点上传，可一次发送多张；可选择或新建文件夹</p>"
                     + "<form id=\"f\" method=\"post\" action=\"/upload\" enctype=\"multipart/form-data\">"
                     + "<label class=\"drop\" id=\"drop\" for=\"file\">"
                     + "<svg viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/>"
@@ -634,6 +1083,10 @@ public class UploadService extends Service {
                     + "<b>点击选择图片</b><span>或直接把图片拖到这里</span></label>"
                     + "<input id=\"file\" type=\"file\" name=\"files\" accept=\"image/*\" multiple>"
                     + "<div id=\"selected\">尚未选择图片</div>"
+                    + "<div class=\"folder\"><label for=\"folder\">保存位置</label>"
+                    + "<select id=\"folder\" name=\"folder\"><option value=\"\">（根目录）</option>__FOLDERS__</select>"
+                    + "<input id=\"newFolder\" name=\"newFolder\" type=\"text\" "
+                    + "placeholder=\"或输入新文件夹路径，如 试卷/单元一（优先）\"></div>"
                     + "<div id=\"bar\"><div id=\"fill\"></div></div>"
                     + "<button id=\"send\" type=\"submit\" disabled>上传到 Kindle</button>"
                     + "</form><div id=\"msg\"></div></div><script>"

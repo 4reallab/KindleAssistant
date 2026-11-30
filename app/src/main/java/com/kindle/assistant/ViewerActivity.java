@@ -8,8 +8,11 @@ import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.MotionEvent;
 import android.view.View;
@@ -20,8 +23,14 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /** 全屏看图：左右滑动切换，边缘滑动返回；点击图片显示操作菜单，10 秒无操作自动隐藏。 */
 public class ViewerActivity extends Activity {
@@ -117,11 +126,28 @@ public class ViewerActivity extends Activity {
         handler.postDelayed(() -> hint.setVisibility(View.GONE), 3000);
     }
 
-    /** 把 content:// 或 file:// Uri 解析成本地路径。 */
+    /**
+     * 把外部应用传来的 Uri 解析成本地路径。
+     * 系统文件应用传的是 externalstorage documents Uri，MediaStore 查不到 DATA，
+     * 因此先解析 documents ID，最后再把流复制到应用缓存兜底。
+     */
     private String resolvePath(Uri uri) {
         if ("file".equalsIgnoreCase(uri.getScheme())) {
             return uri.getPath();
         }
+        String path = queryMediaPath(uri);
+        if (path != null && new File(path).exists()) {
+            return path;
+        }
+        path = resolveDocumentsPath(uri);
+        if (path != null && new File(path).exists()) {
+            return path;
+        }
+        return copyToCache(uri);
+    }
+
+    /** MediaStore 图片 Uri：直接取 DATA 列。 */
+    private String queryMediaPath(Uri uri) {
         Cursor cursor = null;
         try {
             String[] projection = {MediaStore.Images.Media.DATA};
@@ -139,6 +165,91 @@ public class ViewerActivity extends Activity {
             }
         }
         return null;
+    }
+
+    /** content://com.android.externalstorage.documents/... 的 primary:相对路径。 */
+    private String resolveDocumentsPath(Uri uri) {
+        if (!"com.android.externalstorage.documents".equals(uri.getAuthority())) {
+            return null;
+        }
+        try {
+            String documentId = DocumentsContract.getDocumentId(uri);
+            int colon = documentId.indexOf(':');
+            if (colon <= 0 || !"primary".equalsIgnoreCase(documentId.substring(0, colon))) {
+                return null;
+            }
+            String relative = documentId.substring(colon + 1);
+            while (relative.startsWith("/")) {
+                relative = relative.substring(1);
+            }
+            return Environment.getExternalStorageDirectory().getAbsolutePath() + "/" + relative;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 其它 content Uri：把内容流复制到应用缓存后再解码。 */
+    private String copyToCache(Uri uri) {
+        String ext = ".jpg";
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (column >= 0) {
+                    String name = cursor.getString(column);
+                    int dot = name == null ? -1 : name.lastIndexOf('.');
+                    if (dot >= 0 && dot < name.length() - 1) {
+                        ext = name.substring(dot).toLowerCase(Locale.US);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        File target = new File(getCacheDir(), "external_" + System.currentTimeMillis() + ext);
+        InputStream in = null;
+        OutputStream out = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            if (in == null) {
+                return null;
+            }
+            out = new FileOutputStream(target);
+            byte[] buffer = new byte[16 * 1024];
+            int total = 0;
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                total += n;
+                if (total > 64 * 1024 * 1024) {
+                    throw new IOException("image too large");
+                }
+                out.write(buffer, 0, n);
+            }
+            out.close();
+            out = null;
+            return target.getAbsolutePath();
+        } catch (Exception e) {
+            target.delete();
+            return null;
+        } finally {
+            closeQuietly(in);
+            closeQuietly(out);
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (IOException ignored) {
+        }
     }
 
     private boolean onTouch(View view, MotionEvent event) {
@@ -279,7 +390,7 @@ public class ViewerActivity extends Activity {
     }
 
     private void showMoveDialog() {
-        List<String> folders = ImageStore.listFolders(this);
+        List<String> folders = ImageStore.listAllFolders(this);
         final String[] options = new String[folders.size() + 1];
         options[0] = getString(R.string.gallery_folder_root);
         for (int i = 0; i < folders.size(); i++) {
