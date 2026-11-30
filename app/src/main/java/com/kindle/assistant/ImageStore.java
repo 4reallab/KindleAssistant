@@ -3,6 +3,7 @@ package com.kindle.assistant;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -12,8 +13,10 @@ import android.provider.MediaStore;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -29,11 +32,24 @@ final class ImageStore {
     static final String SUBDIR = "KindlePhotoDrop";
     static final String PREFIX = "KindleDrop_";
     private static final String TAG = "PhotoDrop";
+    private static final String PREF_NAME = "image_folders";
+    private static final String KEY_DEFAULT_FOLDER = "default_folder";
     private static final String[] IMAGE_EXT = {
             ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"
     };
 
     private ImageStore() {
+    }
+
+    /** 默认接收文件夹名（KindlePhotoDrop 下的子目录名），空表示根目录。 */
+    static String getDefaultFolder(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        return prefs.getString(KEY_DEFAULT_FOLDER, "");
+    }
+
+    static void setDefaultFolder(Context context, String folder) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_DEFAULT_FOLDER, folder == null ? "" : folder).apply();
     }
 
     static File getPicturesDir(Context context) {
@@ -53,6 +69,12 @@ final class ImageStore {
     }
 
     static File save(Context context, byte[] data, String originalName, String contentType) throws IOException {
+        return save(context, data, originalName, contentType, getDefaultFolder(context));
+    }
+
+    /** folder 为 KindlePhotoDrop 下的子文件夹名，为空表示根目录。 */
+    static File save(Context context, byte[] data, String originalName, String contentType,
+                     String folder) throws IOException {
         String extension = extensionOf(originalName, contentType);
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
         String name = stamp + "_" + safeBaseName(originalName) + extension;
@@ -62,7 +84,13 @@ final class ImageStore {
         File publicDir = ensurePublicDir(context);
         boolean inSubdir = publicDir != null;
         File picturesRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
-        File target = inSubdir ? new File(publicDir, name) : new File(picturesRoot, PREFIX + name);
+        File target;
+        if (inSubdir) {
+            File folderDir = ensureSubFolder(context, publicDir, folder);
+            target = new File(folderDir != null ? folderDir : publicDir, name);
+        } else {
+            target = new File(picturesRoot, PREFIX + name);
+        }
         Uri uri = insertViaMediaStore(context, target.getName(), target, mime, data);
         if (uri != null) {
             String realPath = queryDataPath(context, uri);
@@ -103,6 +131,196 @@ final class ImageStore {
             Log.w(TAG, "create public dir via DocumentsContract failed: " + e.getMessage());
         }
         return null;
+    }
+
+    /** 确保 KindlePhotoDrop 下名为 folder 的子文件夹存在；folder 为空返回根目录。 */
+    private static File ensureSubFolder(Context context, File root, String folder) {
+        if (folder == null || folder.trim().isEmpty()) {
+            return root;
+        }
+        String safe = safeBaseName(folder);
+        File dir = new File(root, safe);
+        if (dir.exists() || dir.mkdirs()) {
+            return dir;
+        }
+        try {
+            Uri parentDoc = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:Pictures/" + SUBDIR);
+            Uri created = DocumentsContract.createDocument(context.getContentResolver(), parentDoc,
+                    DocumentsContract.Document.MIME_TYPE_DIR, safe);
+            if (created != null && dir.exists()) {
+                return dir;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "create sub folder via DocumentsContract failed: " + e.getMessage());
+        }
+        return null;
+    }
+
+    /** 列出 KindlePhotoDrop 下的所有子文件夹名。 */
+    static List<String> listFolders(Context context) {
+        List<String> result = new ArrayList<>();
+        File root = getPicturesDir(context);
+        File[] files = root.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isDirectory() && !f.getName().startsWith(".")) {
+                    result.add(f.getName());
+                }
+            }
+        }
+        result.sort(String.CASE_INSENSITIVE_ORDER);
+        return result;
+    }
+
+    /** 新建子文件夹，返回是否成功；已存在视为成功。 */
+    static boolean createFolder(Context context, String name) {
+        String safe = name == null ? "" : name.trim();
+        if (safe.isEmpty()) {
+            return false;
+        }
+        File root = getPicturesDir(context);
+        File dir = new File(root, safeBaseName(safe));
+        if (dir.exists()) {
+            return dir.isDirectory();
+        }
+        return ensureSubFolder(context, root, safe) != null;
+    }
+
+    /** 列出指定子文件夹内的图片；folder 为空表示根目录（不含子文件夹内的图片）。 */
+    static List<String> listImagesInFolder(Context context, String folder) {
+        List<String> all = listImages();
+        File root = getPicturesDir(context);
+        File targetDir = (folder == null || folder.isEmpty()) ? root : new File(root, folder);
+        String targetPath = targetDir.getAbsolutePath();
+        List<String> result = new ArrayList<>();
+        for (String path : all) {
+            File parent = new File(path).getParentFile();
+            if (parent != null && targetPath.equals(parent.getAbsolutePath())) {
+                result.add(path);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 把图片移动到指定子文件夹。直接用文件操作复制/重命名，再更新 MediaStore 的 DATA，
+     * 确保文件实体与媒体库记录都指向新位置。返回移动后的新路径，失败返回 null。
+     */
+    static String moveImage(Context context, String path, String folder) {
+        if (path == null || path.isEmpty()) {
+            return null;
+        }
+        File source = new File(path);
+        if (!source.exists() || !source.isFile()) {
+            return null;
+        }
+        File root = getPicturesDir(context);
+        File destDir = ensureSubFolder(context, root, folder == null ? "" : folder);
+        if (destDir == null) {
+            return null;
+        }
+        File dest = uniqueFile(destDir, source.getName());
+        if (dest.getAbsolutePath().equals(source.getAbsolutePath())) {
+            return dest.getAbsolutePath();
+        }
+        String mime = mimeOf(source.getName());
+        try {
+            // 优先整体重命名（同分区内原子操作），失败则复制后删除。
+            boolean moved = source.renameTo(dest);
+            if (!moved) {
+                writeDirect(dest, readFile(source));
+                if (!dest.exists() || dest.length() == 0) {
+                    return null;
+                }
+                moved = source.delete();
+                if (!moved) {
+                    dest.delete();
+                    return null;
+                }
+            }
+            // 同步媒体库记录，使图库与文件管理器显示新路径。
+            long id = findMediaId(context, path);
+            if (id >= 0) {
+                Uri uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI.buildUpon()
+                        .appendEncodedPath(String.valueOf(id)).build();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DATA, dest.getAbsolutePath());
+                try {
+                    context.getContentResolver().update(uri, values, null, null);
+                } catch (Exception e) {
+                    Log.w(TAG, "MediaStore update failed: " + e.getMessage());
+                }
+            }
+            scan(context, dest, mime);
+            Log.i(TAG, "moved: " + path + " -> " + dest.getAbsolutePath());
+            return dest.getAbsolutePath();
+        } catch (Exception e) {
+            Log.e(TAG, "move failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private static long findMediaId(Context context, String path) {
+        Cursor cursor = null;
+        try {
+            cursor = context.getContentResolver().query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    new String[]{MediaStore.Images.Media._ID},
+                    MediaStore.Images.Media.DATA + "=?",
+                    new String[]{path}, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(MediaStore.Images.Media._ID);
+                if (column >= 0) {
+                    return cursor.getLong(column);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return -1;
+    }
+
+    private static void copyFile(File source, OutputStream out) throws IOException {
+        InputStream in = new FileInputStream(source);
+        try {
+            byte[] buffer = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                out.write(buffer, 0, n);
+            }
+        } finally {
+            in.close();
+            out.close();
+        }
+    }
+
+    private static byte[] readFile(File file) throws IOException {
+        InputStream in = new FileInputStream(file);
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                out.write(buffer, 0, n);
+            }
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
+    }
+
+    private static String mimeOf(String name) {
+        String lower = name.toLowerCase(Locale.US);
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".bmp")) return "image/bmp";
+        return "image/jpeg";
     }
 
     private static void writeDirect(File target, byte[] data) throws IOException {

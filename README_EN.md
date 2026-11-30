@@ -10,9 +10,10 @@ A small tool made for e-ink screens. It runs on a jailbroken Kindle Paperwhite 3
 From a phone, computer or tablet on the same Wi-Fi, scan the QR code on the home screen (or open the displayed address), pick a few photos and upload them. The Kindle automatically opens the last one full-screen.
 
 - Upload from phone, computer or tablet; multiple photos at once
-- Photos are permanently saved in the system-visible `Pictures` folder
-- Grid browsing, tap to view full-screen, swipe left/right to switch
-- Tap a photo to reveal a "Rotate 90°" button (hides after 10 seconds of inactivity); swipe inward from the screen edge to go back
+- Photos are permanently saved in the system-visible `Pictures/KindlePhotoDrop` folder
+- Grid browsing with folders: create folders, set a default receiving folder (uploads go there automatically); tap a photo in the system file manager to open it full-screen here
+- Tap a photo to reveal the action menu: "Rotate 90°", "Photo Tags", "Move to folder" (hides after 10 seconds of inactivity); swipe inward from the screen edge to go back
+- Tag photos (check existing tags or create new ones), then use "Tag search" to find photos by tag name or keyword across all folders; tags follow the file and survive folder moves
 
 ### 2. A to-do list you can edit from anywhere
 Use it on the Kindle, or open the same address in a browser on your phone, computer or tablet — all edits land in one shared list.

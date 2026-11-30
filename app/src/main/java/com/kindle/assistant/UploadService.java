@@ -304,8 +304,11 @@ public class UploadService extends Service {
             return;
         }
 
+        String defaultFolder = ImageStore.getDefaultFolder(this);
+        String dest = "Pictures/KindlePhotoDrop"
+                + (defaultFolder == null || defaultFolder.isEmpty() ? "" : "/" + defaultFolder);
         respond(out, 200, "text/plain; charset=utf-8",
-                "已接收 " + saved.size() + " 个文件，已保存到 Pictures/KindlePhotoDrop");
+                "已接收 " + saved.size() + " 个文件，已保存到 " + dest);
 
         Intent broadcast = new Intent(BROADCAST_IMAGE).setPackage(getPackageName());
         broadcast.putStringArrayListExtra("paths", new ArrayList<>(saved));
