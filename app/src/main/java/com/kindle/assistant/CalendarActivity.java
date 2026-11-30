@@ -101,6 +101,8 @@ public class CalendarActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_calendar);
+        ((TextView) findViewById(R.id.headerTitle)).setText(R.string.calendar_title);
+        findViewById(R.id.headerBack).setOnClickListener(v -> finish());
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         keyFormat.setTimeZone(CHINA);
 

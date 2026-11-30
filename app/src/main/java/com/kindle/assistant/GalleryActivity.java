@@ -83,7 +83,7 @@ public class GalleryActivity extends Activity {
             }
         });
 
-        findViewById(R.id.backButton).setOnClickListener(v -> {
+        findViewById(R.id.headerBack).setOnClickListener(v -> {
             if (multiSelect) {
                 exitMultiSelect();
             } else if (searchTag != null) {
@@ -254,9 +254,8 @@ public class GalleryActivity extends Activity {
 
     private void reload() {
         items.clear();
-        TextView title = findViewById(R.id.folderTitle);
+        TextView title = findViewById(R.id.headerTitle);
         TextView count = findViewById(R.id.countText);
-        Button back = findViewById(R.id.backButton);
 
         if (searchTag != null) {
             // 标签搜索结果：跨所有文件夹，按标签关键字匹配。
@@ -264,7 +263,6 @@ public class GalleryActivity extends Activity {
             items.addAll(currentImages);
             title.setText(getString(R.string.tag_search_result, searchTag));
             count.setText(getString(R.string.tag_search_count, currentImages.size()));
-            back.setText(R.string.tag_search_exit);
         } else {
             List<String> folders = ImageStore.listFolders(this, currentFolder);
             for (String folder : folders) {
@@ -276,7 +274,6 @@ public class GalleryActivity extends Activity {
 
             title.setText(currentFolder.isEmpty() ? getString(R.string.gallery_title) : currentFolder);
             count.setText("文件夹 " + folders.size() + " 个 · 图片 " + currentImages.size() + " 张");
-            back.setText(currentFolder.isEmpty() ? R.string.back : R.string.gallery_parent);
         }
 
         // 根目录和搜索结果下不提供删除文件夹入口。

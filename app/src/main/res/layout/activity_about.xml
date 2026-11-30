@@ -11,13 +11,7 @@
         android:orientation="vertical"
         android:padding="20dp">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/about_title"
-            android:textColor="@android:color/black"
-            android:textSize="26sp"
-            android:textStyle="bold" />
+        <include layout="@layout/header_bar" />
 
         <TextView
             android:layout_width="match_parent"
@@ -139,17 +133,5 @@
             android:textIsSelectable="true"
             android:textSize="14sp" />
 
-        <Button
-            android:id="@+id/backButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:background="@android:color/black"
-            android:drawableLeft="@drawable/ic_arrow_back_white"
-            android:drawablePadding="10dp"
-            android:paddingLeft="16dp"
-            android:text="@string/back"
-            android:textColor="@android:color/white"
-            android:textSize="17sp" />
     </LinearLayout>
 </ScrollView>

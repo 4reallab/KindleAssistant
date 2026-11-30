@@ -83,8 +83,9 @@ public class TimerActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_timer);
+        findViewById(R.id.headerBack).setOnClickListener(v -> finish());
 
-        titleText = findViewById(R.id.timerTitle);
+        titleText = findViewById(R.id.headerTitle);
         selectedText = findViewById(R.id.selectedDuration);
         clockText = findViewById(R.id.clockText);
         resultText = findViewById(R.id.resultText);

@@ -43,6 +43,8 @@ public class TodoActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_todo);
+        ((TextView) findViewById(R.id.headerTitle)).setText(R.string.todo_title);
+        findViewById(R.id.headerBack).setOnClickListener(v -> finish());
         TodoStore.load(this);
 
         tabPending = findViewById(R.id.tabPending);
