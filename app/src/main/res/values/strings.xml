@@ -35,6 +35,16 @@
     <string name="tag_search_count">找到 %1$d 张图片</string>
     <string name="tag_search_exit">退出搜索</string>
     <string name="tag_search_empty">没有找到带该标签的图片</string>
+    <string name="gallery_multi_select">多选</string>
+    <string name="gallery_exit_multi">退出多选</string>
+    <string name="gallery_select_all">全选</string>
+    <string name="gallery_deselect_all">取消全选</string>
+    <string name="gallery_selected_count">已选 %1$d 张</string>
+    <string name="gallery_batch_tag">批量标签</string>
+    <string name="gallery_batch_tag_title">为选中图片添加标签</string>
+    <string name="gallery_no_selection">请先选择图片</string>
+    <string name="gallery_batch_tag_done">已为 %1$d 张图片添加标签：%2$s</string>
+    <string name="gallery_batch_tag_removed">已为 %1$d 张图片移除标签：%2$s</string>
     <string name="rotate_button">旋转 90°</string>
     <string name="viewer_move_button">移动到文件夹</string>
     <string name="viewer_move_title">移动图片到文件夹</string>

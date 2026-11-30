@@ -77,6 +77,18 @@
                 android:text="@string/tag_search_button"
                 android:textColor="#FF0000EE"
                 android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/multiSelectButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:minHeight="0dp"
+                android:minWidth="0dp"
+                android:padding="6dp"
+                android:text="@string/gallery_multi_select"
+                android:textColor="#FF0000EE"
+                android:textSize="15sp" />
         </LinearLayout>
 
         <TextView
@@ -101,6 +113,50 @@
             android:scrollbars="none"
             android:stretchMode="columnWidth"
             android:verticalSpacing="4dp" />
+
+        <LinearLayout
+            android:id="@+id/multiSelectBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#FFFFFFFF"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:padding="8dp"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/selectAllButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:minHeight="0dp"
+                android:minWidth="0dp"
+                android:padding="10dp"
+                android:text="@string/gallery_select_all"
+                android:textColor="#FF0000EE"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/selectedCountText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:textColor="#FF444444"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/batchTagButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:minHeight="0dp"
+                android:minWidth="0dp"
+                android:padding="10dp"
+                android:text="@string/gallery_batch_tag"
+                android:textColor="#FF0000EE"
+                android:textSize="16sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <TextView
